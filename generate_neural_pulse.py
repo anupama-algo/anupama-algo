@@ -1,6 +1,10 @@
+import json
 import math
 import random
+from pathlib import Path
+
 from PIL import Image, ImageDraw, ImageFilter
+
 
 WIDTH, HEIGHT = 960, 360
 FRAMES = 24
@@ -18,7 +22,86 @@ COLORS = [
 LAYER_COUNTS = [5, 7, 8, 9, 8, 6, 4]
 LAYER_X = [75, 210, 345, 480, 615, 750, 885]
 
+BASE_DIR = Path(__file__).resolve().parent
+DATA_FILE = BASE_DIR / "contributions.json"
+OUTPUT_FILE = BASE_DIR / "assets" / "neural-pulse.gif"
+
 random.seed(42)
+
+
+def load_contribution_data():
+    if not DATA_FILE.exists():
+        raise FileNotFoundError(
+            "contributions.json was not found."
+        )
+
+    with DATA_FILE.open("r", encoding="utf-8") as file:
+        data = json.load(file)
+
+    days = data.get("days", [])
+
+    if not days:
+        raise ValueError(
+            "No daily contribution data was found."
+        )
+
+    days = sorted(days, key=lambda item: item["date"])
+
+    counts = [
+        max(0, int(day["count"]))
+        for day in days
+    ]
+
+    if not any(counts):
+        raise ValueError(
+            "Contribution data contains no activity."
+        )
+
+    return data, counts
+
+
+CONTRIBUTION_DATA, DAILY_COUNTS = load_contribution_data()
+
+
+def build_frame_activations(counts):
+    segment_totals = []
+
+    for frame in range(FRAMES):
+        start = frame * len(counts) // FRAMES
+        end = (frame + 1) * len(counts) // FRAMES
+
+        segment_total = sum(counts[start:end])
+        segment_totals.append(segment_total)
+
+    maximum = max(segment_totals)
+
+    normalized = [
+        math.log1p(value) / math.log1p(maximum)
+        if maximum > 0 else 0
+        for value in segment_totals
+    ]
+
+    activations = []
+
+    for frame in range(FRAMES):
+        previous = normalized[(frame - 1) % FRAMES]
+        current = normalized[frame]
+        following = normalized[(frame + 1) % FRAMES]
+
+        smoothed = (
+            previous * 0.20
+            + current * 0.60
+            + following * 0.20
+        )
+
+        activations.append(smoothed)
+
+    return segment_totals, activations
+
+
+SEGMENT_TOTALS, FRAME_ACTIVATIONS = build_frame_activations(
+    DAILY_COUNTS
+)
 
 
 def create_network():
@@ -109,9 +192,43 @@ def draw_dotted_connections(draw):
             )
 
 
+def get_node_intensity(frame, layer, index):
+    activity = FRAME_ACTIVATIONS[frame]
+
+    progress = frame / FRAMES
+    wave_layer = progress * (len(LAYER_COUNTS) - 1)
+
+    distance = abs(layer - wave_layer)
+
+    propagation = max(
+        0.12,
+        1.0 - distance * 0.14
+    )
+
+    local_activity = activity * propagation
+
+    phase = (
+        progress * 2 * math.pi
+        + layer * 0.8
+        + index * 0.55
+    )
+
+    subtle_pulse = (
+        (math.sin(phase) + 1) / 2
+    ) * 0.10
+
+    intensity = (
+        0.12
+        + local_activity * 0.78
+        + subtle_pulse
+    )
+
+    return min(1.0, intensity)
+
+
 def create_frame(frame):
     progress = frame / FRAMES
-    phase = progress * 2 * math.pi
+    activity = FRAME_ACTIVATIONS[frame]
 
     image = make_background()
 
@@ -120,15 +237,22 @@ def create_frame(frame):
     )
     draw = ImageDraw.Draw(glow)
 
-    # Draw dotted neural connections.
+    # Draw the original dotted neural connections.
     draw_dotted_connections(draw)
 
-    # Draw travelling activation signals.
-    for pulse_index, edge_index in enumerate(PULSE_EDGES):
+    # Contribution-driven travelling signals.
+    active_pulses = round(
+        activity * len(PULSE_EDGES)
+    )
+
+    for pulse_index, edge_index in enumerate(
+        PULSE_EDGES[:active_pulses]
+    ):
         (x1, y1), (x2, y2), layer = EDGES[edge_index]
 
         offset = (
-            progress + pulse_index / len(PULSE_EDGES)
+            progress * 1.8
+            + pulse_index / max(active_pulses, 1)
         ) % 1
 
         px = x1 + (x2 - x1) * offset
@@ -138,7 +262,7 @@ def create_frame(frame):
 
         draw.ellipse(
             (px - 8, py - 8, px + 8, py + 8),
-            fill=(*color, 65)
+            fill=(*color, int(25 + activity * 40))
         )
 
         draw.ellipse(
@@ -146,10 +270,11 @@ def create_frame(frame):
             fill=(*color, 255)
         )
 
-    # Draw softly glowing neurons.
+    # Draw contribution-responsive glowing neurons.
     for x, y, layer, index in ALL_NODES:
-        offset = layer * 0.8 + index * 0.55
-        intensity = (math.sin(phase + offset) + 1) / 2
+        intensity = get_node_intensity(
+            frame, layer, index
+        )
 
         radius = 4 + intensity * 2.5
         color = COLORS[layer % len(COLORS)]
@@ -161,7 +286,10 @@ def create_frame(frame):
                 x + radius * 3,
                 y + radius * 3
             ),
-            fill=(*color, int(18 + intensity * 30))
+            fill=(
+                *color,
+                int(18 + intensity * 30)
+            )
         )
 
         draw.ellipse(
@@ -171,14 +299,20 @@ def create_frame(frame):
                 x + radius,
                 y + radius
             ),
-            fill=(*color, int(160 + intensity * 95))
+            fill=(
+                *color,
+                int(160 + intensity * 95)
+            )
         )
 
     # Blur the glow without losing the dotted appearance.
-    glow = glow.filter(ImageFilter.GaussianBlur(5))
+    glow = glow.filter(
+        ImageFilter.GaussianBlur(5)
+    )
+
     image = Image.alpha_composite(image, glow)
 
-    # Add crisp dotted connections on top.
+    # Restore crisp dotted connections.
     sharp = Image.new(
         "RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0)
     )
@@ -188,8 +322,9 @@ def create_frame(frame):
 
     # Add sharp neuron centres.
     for x, y, layer, index in ALL_NODES:
-        offset = layer * 0.8 + index * 0.55
-        intensity = (math.sin(phase + offset) + 1) / 2
+        intensity = get_node_intensity(
+            frame, layer, index
+        )
 
         radius = 2 + intensity * 1.5
         color = COLORS[layer % len(COLORS)]
@@ -209,19 +344,39 @@ def create_frame(frame):
     return image.convert("RGB")
 
 
-frames = [create_frame(i) for i in range(FRAMES)]
+def main():
+    OUTPUT_FILE.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
-frames[0].save(
-    "assets/neural-pulse.gif",
-    save_all=True,
-    append_images=frames[1:],
-    duration=DURATION,
-    loop=0,
-    optimize=True
-)
+    frames = [
+        create_frame(i)
+        for i in range(FRAMES)
+    ]
 
-print("Deep Neural Network animation generated!")
-print("Layers:", len(LAYER_COUNTS))
-print("Neurons:", len(ALL_NODES))
-print("Connections:", len(EDGES))
-print("Output: assets/neural-pulse.gif")
+    frames[0].save(
+        OUTPUT_FILE,
+        save_all=True,
+        append_images=frames[1:],
+        duration=DURATION,
+        loop=0,
+        optimize=True
+    )
+
+    print("Contribution-driven neural network generated!")
+    print("Username:", CONTRIBUTION_DATA["username"])
+    print(
+        "Total contributions:",
+        CONTRIBUTION_DATA["total_contributions"]
+    )
+    print("Days processed:", len(DAILY_COUNTS))
+    print("Animation frames:", FRAMES)
+    print("Layers:", len(LAYER_COUNTS))
+    print("Neurons:", len(ALL_NODES))
+    print("Connections:", len(EDGES))
+    print("Output:", OUTPUT_FILE)
+
+
+if __name__ == "__main__":
+    main()
