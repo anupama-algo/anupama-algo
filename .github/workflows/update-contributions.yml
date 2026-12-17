@@ -1,0 +1,80 @@
+name: Update Contribution Data
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 0 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  update-contributions:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch GitHub contribution history
+        env:
+          GH_TOKEN: ${{ secrets.CONTRIBUTION_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$GH_TOKEN" ]; then
+            echo "ERROR: CONTRIBUTION_TOKEN secret is missing."
+            exit 1
+          fi
+
+          RESPONSE=$(curl --fail-with-body -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"query":"query { user(login: \"anupama-algo\") { contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount contributionLevel } } } } } }"}' \
+            https://api.github.com/graphql)
+
+          if echo "$RESPONSE" | jq -e '.errors' >/dev/null; then
+            echo "ERROR: GitHub GraphQL returned errors."
+            echo "$RESPONSE" | jq '.errors'
+            exit 1
+          fi
+
+          TOTAL=$(echo "$RESPONSE" | jq -r \
+            '.data.user.contributionsCollection.contributionCalendar.totalContributions // "null"')
+
+          if [ "$TOTAL" = "null" ]; then
+            echo "ERROR: Contribution calendar data is missing."
+            exit 1
+          fi
+
+          echo "$RESPONSE" | jq '{
+            username: "anupama-algo",
+            total_contributions: .data.user.contributionsCollection.contributionCalendar.totalContributions,
+            days: [
+              .data.user.contributionsCollection.contributionCalendar.weeks[].contributionDays[]
+              | {
+                  date: .date,
+                  count: .contributionCount,
+                  level: .contributionLevel
+                }
+            ]
+          }' > contributions.json
+
+          echo "Contribution data fetched successfully."
+          echo "Total contributions: $TOTAL"
+
+      - name: Commit updated contribution data
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add contributions.json
+
+          if git diff --cached --quiet; then
+            echo "Contribution data is already up to date."
+          else
+            git commit -m "Update GitHub contribution data"
+            git push
+          fi
