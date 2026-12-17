@@ -1,0 +1,40 @@
+name: Test Contribution Access
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-contributions:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check GitHub contribution access
+        env:
+          GH_TOKEN: ${{ secrets.CONTRIBUTION_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "ERROR: CONTRIBUTION_TOKEN secret is missing."
+            exit 1
+          fi
+
+          RESPONSE=$(curl -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"query":"query { user(login: \"anupama-algo\") { contributionsCollection { contributionCalendar { totalContributions } } } }"}' \
+            https://api.github.com/graphql)
+
+          if echo "$RESPONSE" | jq -e '.errors' >/dev/null; then
+            echo "ERROR: GitHub GraphQL rejected the query."
+            echo "$RESPONSE" | jq '.errors'
+            exit 1
+          fi
+
+          COUNT=$(echo "$RESPONSE" | jq -r '.data.user.contributionsCollection.contributionCalendar.totalContributions // "null"')
+
+          if [ "$COUNT" = "null" ]; then
+            echo "ERROR: Could not retrieve contribution data."
+            exit 1
+          fi
+
+          echo "SUCCESS: Contribution data retrieved."
+          echo "Total contributions in the default calendar range: $COUNT"
