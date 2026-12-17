@@ -22,6 +22,9 @@ AI &nbsp; · &nbsp; MACHINE LEARNING &nbsp; · &nbsp; JAVA &nbsp; · &nbsp; DSA 
 
 </div>
 
+<p align="center">
+  <img src="assets/neural-pulse.gif" width="100%" alt="Contribution-driven deep neural network animation"/>
+</p>
 
 ---
 
